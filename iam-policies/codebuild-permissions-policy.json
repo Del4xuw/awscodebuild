@@ -1,0 +1,100 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CloudWatchLogsAccess",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": [
+        "arn:aws:logs:us-east-1:ACCOUNT_ID:log-group:/aws/codebuild/my-typescript-lambda-build",
+        "arn:aws:logs:us-east-1:ACCOUNT_ID:log-group:/aws/codebuild/my-typescript-lambda-build:*"
+      ],
+      "_comment": "Required for CodeBuild to write build logs to CloudWatch"
+    },
+    {
+      "Sid": "S3ArtifactAccess",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:GetBucketAcl",
+        "s3:GetBucketLocation"
+      ],
+      "Resource": [
+        "arn:aws:s3:::my-lambda-artifacts-bucket",
+        "arn:aws:s3:::my-lambda-artifacts-bucket/*"
+      ],
+      "_comment": "Required for storing build artifacts and deployment packages"
+    },
+    {
+      "Sid": "S3CacheAccess",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::my-lambda-artifacts-bucket/cache/*"
+      ],
+      "_comment": "Required for caching node_modules between builds"
+    },
+    {
+      "Sid": "LambdaDeployAccess",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:UpdateFunctionCode",
+        "lambda:GetFunction",
+        "lambda:GetFunctionConfiguration",
+        "lambda:PublishVersion",
+        "lambda:UpdateFunctionConfiguration"
+      ],
+      "Resource": [
+        "arn:aws:lambda:us-east-1:ACCOUNT_ID:function:my-typescript-lambda"
+      ],
+      "_comment": "Required to deploy code to the Lambda function"
+    },
+    {
+      "Sid": "ParameterStoreAccess",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameters",
+        "ssm:GetParameter"
+      ],
+      "Resource": [
+        "arn:aws:ssm:us-east-1:ACCOUNT_ID:parameter/myapp/*"
+      ],
+      "_comment": "Required to read secrets from Parameter Store during build"
+    },
+    {
+      "Sid": "CodeBuildReportAccess",
+      "Effect": "Allow",
+      "Action": [
+        "codebuild:CreateReportGroup",
+        "codebuild:CreateReport",
+        "codebuild:UpdateReport",
+        "codebuild:BatchPutTestCases",
+        "codebuild:BatchPutCodeCoverages"
+      ],
+      "Resource": [
+        "arn:aws:codebuild:us-east-1:ACCOUNT_ID:report-group/my-typescript-lambda-build-*"
+      ],
+      "_comment": "Required for test and coverage reports in CodeBuild console"
+    },
+    {
+      "Sid": "SNSNotificationAccess",
+      "Effect": "Allow",
+      "Action": [
+        "sns:Publish"
+      ],
+      "Resource": [
+        "arn:aws:sns:us-east-1:ACCOUNT_ID:codebuild-notifications"
+      ],
+      "_comment": "Required to send build notifications via SNS"
+    }
+  ]
+}

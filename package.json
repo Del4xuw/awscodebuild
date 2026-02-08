@@ -1,0 +1,47 @@
+{
+  "name": "my-typescript-lambda",
+  "version": "1.0.0",
+  "description": "TypeScript Lambda function with CodeBuild CI/CD",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "build:watch": "tsc --watch",
+    "lint": "eslint src/**/*.ts --max-warnings 0",
+    "lint:fix": "eslint src/**/*.ts --fix",
+    "format": "prettier --write \"src/**/*.ts\"",
+    "format:check": "prettier --check \"src/**/*.ts\"",
+    "test": "jest --coverage --coverageReporters=text --coverageReporters=clover",
+    "test:watch": "jest --watch",
+    "clean": "rimraf dist coverage",
+    "prepack": "npm run clean && npm run build"
+  },
+  "keywords": [
+    "lambda",
+    "typescript",
+    "aws",
+    "serverless"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.131",
+    "@types/jest": "^29.5.11",
+    "@types/node": "^20.10.6",
+    "@typescript-eslint/eslint-plugin": "^6.17.0",
+    "@typescript-eslint/parser": "^6.17.0",
+    "eslint": "^8.56.0",
+    "jest": "^29.7.0",
+    "jest-junit": "^16.0.0",
+    "prettier": "^3.1.1",
+    "rimraf": "^5.0.5",
+    "ts-jest": "^29.1.1",
+    "typescript": "^5.3.3"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.490.0",
+    "@aws-sdk/client-s3": "^3.490.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

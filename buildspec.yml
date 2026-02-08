@@ -1,0 +1,282 @@
+# =============================================================================
+# AWS CodeBuild Build Specification
+# =============================================================================
+# Project: Node.js 20 TypeScript Lambda Function
+# Purpose: CI/CD pipeline for automated testing, building, and deployment
+# Trigger: Push to main branch via GitHub webhook
+# =============================================================================
+
+version: 0.2
+
+# -----------------------------------------------------------------------------
+# ENVIRONMENT VARIABLES
+# -----------------------------------------------------------------------------
+# Sensitive values should come from Parameter Store or Secrets Manager
+env:
+  variables:
+    # Node.js configuration
+    NODE_ENV: "production"
+    # Lambda function name - set in CodeBuild project or override here
+    LAMBDA_FUNCTION_NAME: "my-typescript-lambda"
+    # AWS Region for deployment
+    AWS_DEPLOY_REGION: "us-east-1"
+    # S3 bucket for deployment artifacts (for versioned backups)
+    ARTIFACTS_BUCKET: "my-lambda-artifacts-bucket"
+  
+  # Parameter Store references - pulls values at build time (secure)
+  # Uncomment and configure as needed:
+  # parameter-store:
+  #   EXTERNAL_API_KEY: "/myapp/production/api-key"
+  #   DATABASE_URL: "/myapp/production/database-url"
+  
+  # Secrets Manager references (for highly sensitive data)
+  # secrets-manager:
+  #   SECRET_KEY: "arn:aws:secretsmanager:us-east-1:123456789:secret:my-secret"
+
+  # Export these variables for use in notifications/reporting
+  exported-variables:
+    - BUILD_ID
+    - DEPLOYMENT_STATUS
+
+# -----------------------------------------------------------------------------
+# CACHE CONFIGURATION
+# -----------------------------------------------------------------------------
+# Caches node_modules between builds - saves ~30-60 seconds per build
+# Requires S3 bucket configured in CodeBuild project settings
+cache:
+  paths:
+    - 'node_modules/**/*'
+    - '.tsbuildinfo'
+    - '/root/.npm/**/*'
+
+# -----------------------------------------------------------------------------
+# BUILD PHASES
+# -----------------------------------------------------------------------------
+phases:
+  # ---------------------------------------------------------------------------
+  # INSTALL PHASE
+  # Purpose: Set up build environment and install dependencies
+  # Runtime: ~1-2 minutes (with cache: ~10-20 seconds)
+  # ---------------------------------------------------------------------------
+  install:
+    runtime-versions:
+      nodejs: 20
+    
+    commands:
+      # Print environment info for debugging
+      - echo "=== INSTALL PHASE ==="
+      - echo "Build ID:" $CODEBUILD_BUILD_ID
+      - echo "Source Version:" $CODEBUILD_SOURCE_VERSION
+      - echo "Node.js Version:" && node --version
+      - echo "NPM Version:" && npm --version
+      
+      # Set BUILD_ID for export
+      - export BUILD_ID=$CODEBUILD_BUILD_ID
+      
+      # Install dependencies using npm ci for reproducible builds
+      # npm ci is faster and more reliable than npm install
+      # It removes node_modules and installs exact versions from package-lock.json
+      - echo "Installing dependencies..."
+      - npm ci
+      
+      # Verify TypeScript is installed
+      - echo "Verifying TypeScript installation..."
+      - npx tsc --version
+    
+    finally:
+      - echo "Install phase completed with exit code $CODEBUILD_BUILD_SUCCEEDING"
+
+  # ---------------------------------------------------------------------------
+  # PRE_BUILD PHASE
+  # Purpose: Code quality checks before compilation
+  # Runtime: ~30-60 seconds
+  # ---------------------------------------------------------------------------
+  pre_build:
+    commands:
+      - echo "=== PRE_BUILD PHASE ==="
+      - echo "Running code quality checks..."
+      
+      # Run ESLint for code quality
+      # --max-warnings 0 ensures warnings also fail the build
+      - echo "Running ESLint..."
+      - npm run lint || { echo "ERROR: Linting failed!"; exit 1; }
+      
+      # TypeScript type checking without emitting files
+      # Catches type errors before the full build
+      - echo "Running TypeScript type check..."
+      - npx tsc --noEmit || { echo "ERROR: TypeScript type check failed!"; exit 1; }
+      
+      # Security audit for known vulnerabilities
+      # --audit-level=high only fails on high/critical vulnerabilities
+      - echo "Running security audit..."
+      - npm audit --audit-level=high || echo "WARNING: Security vulnerabilities found (non-blocking)"
+      
+      - echo "Pre-build checks passed successfully!"
+    
+    finally:
+      - |
+        if [ "$CODEBUILD_BUILD_SUCCEEDING" = "0" ]; then
+          echo "Pre-build phase FAILED - build will not continue"
+          export DEPLOYMENT_STATUS="FAILED_PREBUILD"
+        fi
+
+  # ---------------------------------------------------------------------------
+  # BUILD PHASE
+  # Purpose: Compile TypeScript and run tests
+  # Runtime: ~1-3 minutes
+  # ---------------------------------------------------------------------------
+  build:
+    commands:
+      - echo "=== BUILD PHASE ==="
+      
+      # Compile TypeScript to JavaScript
+      # Output goes to ./dist directory (configured in tsconfig.json)
+      - echo "Compiling TypeScript..."
+      - npm run build || { echo "ERROR: TypeScript compilation failed!"; exit 1; }
+      
+      # Verify build output exists
+      - echo "Verifying build output..."
+      - ls -la dist/
+      - |
+        if [ ! -f "dist/index.js" ]; then
+          echo "ERROR: Expected output file dist/index.js not found!"
+          exit 1
+        fi
+      
+      # Run unit tests with coverage
+      # Tests MUST pass for deployment to proceed
+      - echo "Running unit tests..."
+      - npm test || { echo "ERROR: Tests failed! Deployment aborted."; exit 1; }
+      
+      - echo "Build and tests completed successfully!"
+    
+    finally:
+      - |
+        if [ "$CODEBUILD_BUILD_SUCCEEDING" = "0" ]; then
+          echo "Build phase FAILED - deployment will be skipped"
+          export DEPLOYMENT_STATUS="FAILED_BUILD"
+        fi
+
+  # ---------------------------------------------------------------------------
+  # POST_BUILD PHASE
+  # Purpose: Package Lambda deployment zip and deploy to AWS Lambda
+  # Runtime: ~1-2 minutes
+  # NOTE: This phase runs even if build phase fails!
+  # ---------------------------------------------------------------------------
+  post_build:
+    commands:
+      - echo "=== POST_BUILD PHASE ==="
+      
+      # Check if previous phases succeeded
+      # CODEBUILD_BUILD_SUCCEEDING is "1" if all previous phases passed
+      - |
+        if [ "$CODEBUILD_BUILD_SUCCEEDING" = "0" ]; then
+          echo "Previous phases failed - skipping deployment"
+          export DEPLOYMENT_STATUS="SKIPPED"
+          exit 0
+        fi
+      
+      # Create deployment package directory
+      - echo "Creating deployment package..."
+      - mkdir -p deployment
+      
+      # Copy compiled JavaScript to deployment directory
+      - cp -r dist/* deployment/
+      
+      # Install production dependencies only (no devDependencies)
+      # This significantly reduces package size
+      - echo "Installing production dependencies for Lambda package..."
+      - cd deployment
+      - cp ../package.json ../package-lock.json .
+      - npm ci --production --ignore-scripts
+      - cd ..
+      
+      # Create Lambda deployment zip
+      - echo "Creating Lambda deployment zip..."
+      - cd deployment
+      - zip -r -q ../lambda-deployment.zip .
+      - cd ..
+      
+      # Display package size (Lambda limit: 50MB zipped, 250MB unzipped)
+      - echo "Deployment package size:"
+      - ls -lh lambda-deployment.zip
+      - PACKAGE_SIZE=$(stat -c%s lambda-deployment.zip 2>/dev/null || stat -f%z lambda-deployment.zip)
+      - |
+        if [ "$PACKAGE_SIZE" -gt 52428800 ]; then
+          echo "ERROR: Package size exceeds Lambda 50MB limit!"
+          exit 1
+        fi
+      
+      # Upload to S3 for backup/versioning
+      - echo "Uploading deployment package to S3..."
+      - TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+      - aws s3 cp lambda-deployment.zip s3://${ARTIFACTS_BUCKET}/deployments/${LAMBDA_FUNCTION_NAME}/${TIMESTAMP}-lambda.zip || echo "WARNING: S3 upload failed (non-blocking)"
+      
+      # Deploy to Lambda
+      - echo "Deploying to Lambda function '${LAMBDA_FUNCTION_NAME}'..."
+      - |
+        aws lambda update-function-code \
+          --function-name ${LAMBDA_FUNCTION_NAME} \
+          --zip-file fileb://lambda-deployment.zip \
+          --region ${AWS_DEPLOY_REGION} \
+          --publish
+      
+      # Wait for Lambda to finish updating
+      - echo "Waiting for Lambda update to complete..."
+      - |
+        aws lambda wait function-updated \
+          --function-name ${LAMBDA_FUNCTION_NAME} \
+          --region ${AWS_DEPLOY_REGION}
+      
+      # Verify deployment
+      - echo "Verifying deployment..."
+      - |
+        aws lambda get-function-configuration \
+          --function-name ${LAMBDA_FUNCTION_NAME} \
+          --region ${AWS_DEPLOY_REGION} \
+          --query '{FunctionName: FunctionName, Runtime: Runtime, LastModified: LastModified, CodeSize: CodeSize}'
+      
+      - echo "Deployment completed successfully!"
+      - export DEPLOYMENT_STATUS="SUCCESS"
+    
+    finally:
+      - echo "Post-build phase completed"
+      - echo "Final deployment status:" $DEPLOYMENT_STATUS
+
+# -----------------------------------------------------------------------------
+# ARTIFACTS CONFIGURATION
+# -----------------------------------------------------------------------------
+artifacts:
+  files:
+    - lambda-deployment.zip
+    - '**/test-results.xml'
+    - '**/coverage/**/*'
+  base-directory: '.'
+  name: lambda-build-$(date +%Y%m%d)-$CODEBUILD_BUILD_NUMBER
+  discard-paths: no
+  
+  secondary-artifacts:
+    DeploymentPackage:
+      files:
+        - lambda-deployment.zip
+      name: deployment
+    TestReports:
+      files:
+        - '**/test-results.xml'
+        - '**/coverage/**/*'
+      name: reports
+
+# -----------------------------------------------------------------------------
+# REPORTS CONFIGURATION
+# -----------------------------------------------------------------------------
+reports:
+  TestResults:
+    files:
+      - 'test-results.xml'
+      - '**/junit.xml'
+    file-format: JUNITXML
+  
+  CoverageResults:
+    files:
+      - 'coverage/clover.xml'
+    file-format: CLOVERXML
